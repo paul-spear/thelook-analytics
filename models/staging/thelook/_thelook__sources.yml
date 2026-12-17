@@ -1,0 +1,189 @@
+sources:
+  - name: thelook
+    description: >
+      Raw theLook eCommerce data, landed one simulated day per run by the change simulator
+      (see simulator/README.md). Tables mirror the source system: source column names, no
+      cleaning, known quirks left in. Staging models are the only consumers.
+    schema: raw_thelook
+    config:
+      loaded_at_field: _loaded_at
+      freshness:
+        warn_after: {count: 26, period: hour}
+        error_after: {count: 50, period: hour}
+      meta:
+        owner: analytics-engineering
+        layer: landing
+    tables:
+      - name: orders_changes
+        description: >
+          Append-only change log: one row per order status change, landed on the day it
+          happened. Cancelled orders never appear (the source has no cancellation time).
+        columns:
+          - name: order_id
+            description: Order identifier. Repeats once per status change.
+          - name: user_id
+            description: Customer who placed the order. Joins to users.id.
+          - name: gender
+            description: Customer gender copied onto the order by the source system.
+          - name: num_of_item
+            description: Number of items in the order.
+          - name: created_at
+            description: When the order was placed (UTC).
+          - name: status
+            description: Status this row records. One of Processing, Shipped, Complete, Returned.
+          - name: updated_at
+            description: When this status took effect (UTC). The business time of the change.
+          - name: _sim_date
+            description: '{{ doc("_sim_date") }}'
+          - name: _loaded_at
+            description: '{{ doc("_loaded_at") }}'
+
+      - name: order_items_changes
+        description: >
+          Append-only change log: one row per order item status change. A share of rows (the
+          simulator's late rate, 2%) arrives 1-3 days late, so date(updated_at) can be earlier
+          than _sim_date. Source quirk: about 30% of shipped items have shipped_at before
+          their own created_at; staging must correct this before any SCD2 logic.
+        columns:
+          - name: id
+            description: Order item identifier. Repeats once per status change.
+          - name: order_id
+            description: Order the item belongs to. Joins to orders_changes.order_id.
+          - name: user_id
+            description: Customer who placed the order. Joins to users.id.
+          - name: product_id
+            description: Product sold. Joins to products.id.
+          - name: inventory_item_id
+            description: Physical stock unit that fulfilled the item.
+          - name: sale_price
+            description: Price the item sold for, in USD. Stored as FLOAT64 in the source.
+          - name: created_at
+            description: When the item was created (UTC). Unreliable, see the table description.
+          - name: status
+            description: Status this row records. One of Processing, Shipped, Complete, Returned.
+          - name: updated_at
+            description: When this status took effect (UTC). The business time of the change.
+          - name: _sim_date
+            description: '{{ doc("_sim_date") }}'
+          - name: _loaded_at
+            description: '{{ doc("_loaded_at") }}'
+
+      - name: users
+        description: >
+          Full extract of users, replaced on every load. Contains every user created up to the
+          simulated day, with simulated moves and email changes applied. History is not kept
+          here; snapshots build it.
+        columns:
+          - name: id
+            description: User identifier.
+          - name: first_name
+            description: First name.
+            config:
+              meta: {pii: true}
+          - name: last_name
+            description: Last name.
+            config:
+              meta: {pii: true}
+          - name: email
+            description: Email address. Changes over time (simulated email changes).
+            config:
+              meta: {pii: true}
+          - name: age
+            description: Age in years at extract time.
+          - name: gender
+            description: Gender as recorded by the source system.
+          - name: state
+            description: State or region of the current address. Changes when a user moves.
+          - name: street_address
+            description: Street address. Changes when a user moves.
+            config:
+              meta: {pii: true}
+          - name: postal_code
+            description: Postal code of the current address. Changes when a user moves.
+          - name: city
+            description: City of the current address. Changes when a user moves.
+          - name: country
+            description: Country of the current address. Changes when a user moves.
+          - name: latitude
+            description: Latitude of the original address. Not updated when a user moves (source quirk).
+          - name: longitude
+            description: Longitude of the original address. Not updated when a user moves (source quirk).
+          - name: traffic_source
+            description: Marketing channel the user signed up through.
+          - name: created_at
+            description: When the user signed up (UTC).
+          - name: _sim_date
+            description: '{{ doc("_sim_date") }}'
+          - name: _loaded_at
+            description: '{{ doc("_loaded_at") }}'
+
+      - name: products
+        description: >
+          Full extract of the product catalogue, replaced on every load, with simulated price
+          changes applied. updated_at records the latest price change, so it can drive a
+          timestamp snapshot.
+        columns:
+          - name: id
+            description: Product identifier.
+          - name: cost
+            description: Unit cost to the business, in USD.
+          - name: category
+            description: Product category, such as Jeans or Swim.
+          - name: name
+            description: Product name.
+          - name: brand
+            description: Brand name.
+          - name: retail_price
+            description: Current list price, in USD. Changes over time (simulated price changes).
+          - name: department
+            description: Men or Women.
+          - name: sku
+            description: Stock-keeping unit code.
+          - name: distribution_center_id
+            description: Distribution centre that stocks the product.
+          - name: updated_at
+            description: >
+              When the current price took effect (UTC). 2019-01-01 for products whose price
+              has never changed, so it is never null.
+          - name: _sim_date
+            description: '{{ doc("_sim_date") }}'
+          - name: _loaded_at
+            description: '{{ doc("_loaded_at") }}'
+
+      - name: events
+        description: >
+          Append-only web events: one row per event, landed on the day it happened. 46% of
+          events are anonymous (user_id is null); every event has a session_id.
+        columns:
+          - name: id
+            description: Event identifier.
+          - name: user_id
+            description: Logged-in user, or null for anonymous visitors. Joins to users.id.
+          - name: sequence_number
+            description: Position of the event within its session, starting at 1.
+          - name: session_id
+            description: Browsing session the event belongs to. Never null.
+          - name: created_at
+            description: When the event happened (UTC).
+          - name: ip_address
+            description: Visitor IP address.
+            config:
+              meta: {pii: true}
+          - name: city
+            description: City derived from the visitor's location.
+          - name: state
+            description: State or region derived from the visitor's location.
+          - name: postal_code
+            description: Postal code derived from the visitor's location.
+          - name: browser
+            description: Browser used, such as Chrome or Safari.
+          - name: traffic_source
+            description: Channel that brought the visitor, such as Email, Adwords or Organic.
+          - name: uri
+            description: Page path visited.
+          - name: event_type
+            description: One of home, department, product, cart, purchase, cancel.
+          - name: _sim_date
+            description: '{{ doc("_sim_date") }}'
+          - name: _loaded_at
+            description: '{{ doc("_loaded_at") }}'
