@@ -1,11 +1,14 @@
 -- Landing tables and simulator bookkeeping. Safe to rerun: nothing is dropped.
 -- ${project}, ${source} and ${raw} are filled in by replay.py.
 
--- One row: the last simulated day that finished loading.
+-- One row: the last simulated day that finished loading, and the settings chosen at init.
 create table if not exists `${project}.${raw}._sim_state` (
   sim_date date not null,
   updated_at timestamp not null
 );
+-- Chosen once at init and reused by every run: changing it mid-replay would lose or
+-- double late rows, because each day must agree with earlier days on which rows are late.
+alter table `${project}.${raw}._sim_state` add column if not exists late_rate float64;
 
 -- Append-only change log: one row per order status change, on the day it happened.
 create table if not exists `${project}.${raw}.orders_changes` (

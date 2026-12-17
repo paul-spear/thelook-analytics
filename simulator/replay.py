@@ -1,9 +1,11 @@
 """Replay the frozen theLook copy into raw_thelook, one simulated day per run.
 
 Usage:
-    python simulator/replay.py init --start 2026-06-01   # create tables, load history
-    python simulator/replay.py run --days 3              # land the next 3 days
-    python simulator/replay.py status                    # show the simulated clock
+    python simulator/replay.py init --start 2026-06-01 --late-rate 0.02   # tables + history
+    python simulator/replay.py run --days 3                               # next 3 days
+    python simulator/replay.py status                                     # simulated clock
+
+--late-rate is fixed at init and stored in _sim_state, so every run uses the same value.
 
 The project comes from --project or the GCP_PROJECT environment variable.
 """
@@ -42,21 +44,25 @@ def run_folder(client: bigquery.Client, project: str, folder: str, params: list)
         run_script(client, render(path, project), params)
 
 
-def get_state(client: bigquery.Client, project: str) -> dt.date | None:
+def get_state(client: bigquery.Client, project: str) -> tuple[dt.date | None, float]:
+    """The last landed day and the late rate chosen at init."""
     rows = list(client.query(
-        f"select max(sim_date) as sim_date from `{project}.{RAW_DATASET}._sim_state`"
+        f"select sim_date, ifnull(late_rate, 0) as late_rate "
+        f"from `{project}.{RAW_DATASET}._sim_state` order by sim_date desc limit 1"
     ).result())
-    return rows[0].sim_date if rows else None
+    return (rows[0].sim_date, rows[0].late_rate) if rows else (None, 0.0)
 
 
-def set_state(client: bigquery.Client, project: str, sim_date: dt.date) -> None:
+def set_state(client: bigquery.Client, project: str, sim_date: dt.date, late_rate: float) -> None:
     run_script(
         client,
         f"""
         delete from `{project}.{RAW_DATASET}._sim_state` where true;
-        insert into `{project}.{RAW_DATASET}._sim_state` values (@sim_date, current_timestamp());
+        insert into `{project}.{RAW_DATASET}._sim_state` (sim_date, updated_at, late_rate)
+        values (@sim_date, current_timestamp(), @late_rate);
         """,
-        [bigquery.ScalarQueryParameter("sim_date", "DATE", sim_date)],
+        [bigquery.ScalarQueryParameter("sim_date", "DATE", sim_date),
+         bigquery.ScalarQueryParameter("late_rate", "FLOAT64", late_rate)],
     )
 
 
@@ -66,16 +72,17 @@ def horizon(client: bigquery.Client, project: str) -> dt.date:
     return table.created.date() - dt.timedelta(days=1)
 
 
-def cmd_init(client: bigquery.Client, project: str, start: dt.date) -> None:
-    print(f"Initialising {project}.{RAW_DATASET}, history before {start}")
+def cmd_init(client: bigquery.Client, project: str, start: dt.date, late_rate: float) -> None:
+    print(f"Initialising {project}.{RAW_DATASET}, history before {start}, late rate {late_rate}")
     run_folder(client, project, "init",
-               [bigquery.ScalarQueryParameter("start_date", "DATE", start)])
-    set_state(client, project, start - dt.timedelta(days=1))
+               [bigquery.ScalarQueryParameter("start_date", "DATE", start),
+                bigquery.ScalarQueryParameter("late_rate", "FLOAT64", late_rate)])
+    set_state(client, project, start - dt.timedelta(days=1), late_rate)
     print(f"Done. Next run lands {start}.")
 
 
 def cmd_run(client: bigquery.Client, project: str, days: int) -> None:
-    last = get_state(client, project)
+    last, late_rate = get_state(client, project)
     if last is None:
         sys.exit("No simulator state found. Run `init` first.")
     limit = horizon(client, project)
@@ -86,14 +93,25 @@ def cmd_run(client: bigquery.Client, project: str, days: int) -> None:
             break
         print(f"Landing {sim_date}")
         run_folder(client, project, "daily",
-                   [bigquery.ScalarQueryParameter("sim_date", "DATE", sim_date)])
-        set_state(client, project, sim_date)  # only after every file succeeded
+                   [bigquery.ScalarQueryParameter("sim_date", "DATE", sim_date),
+                    bigquery.ScalarQueryParameter("late_rate", "FLOAT64", late_rate)])
+        set_state(client, project, sim_date, late_rate)  # only after every file succeeded
         last = sim_date
 
 
 def cmd_status(client: bigquery.Client, project: str) -> None:
-    print(f"Last landed day: {get_state(client, project)}")
+    last, late_rate = get_state(client, project)
+    print(f"Last landed day: {last}")
+    print(f"Late rate:       {late_rate}")
     print(f"Data runs out:   {horizon(client, project)}")
+
+
+def rate(value: str) -> float:
+    """argparse type for a share between 0 and 1."""
+    share = float(value)
+    if not 0 <= share <= 1:
+        raise argparse.ArgumentTypeError(f"must be between 0 and 1, got {value}")
+    return share
 
 
 def main() -> None:
@@ -103,6 +121,8 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init", help="create tables and load history")
     init.add_argument("--start", type=dt.date.fromisoformat, required=True)
+    init.add_argument("--late-rate", type=rate, default=0.0,
+                      help="share of order item status changes delivered 1-3 days late")
     run = sub.add_parser("run", help="land the next N simulated days")
     run.add_argument("--days", type=int, default=1)
     sub.add_parser("status", help="show the simulated clock")
@@ -113,7 +133,7 @@ def main() -> None:
     client = bigquery.Client(project=args.project)
 
     if args.command == "init":
-        cmd_init(client, args.project, args.start)
+        cmd_init(client, args.project, args.start, args.late_rate)
     elif args.command == "run":
         cmd_run(client, args.project, args.days)
     else:
