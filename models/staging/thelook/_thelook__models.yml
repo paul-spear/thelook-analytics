@@ -1,0 +1,341 @@
+models:
+  - name: stg_thelook__order_status_changes
+    description: >
+      One row per order per status change (Processing, Shipped, Complete, Returned).
+      Cleaned from the raw change log: renamed, status lower-cased, duplicate deliveries
+      removed. Cancelled orders are absent, because the source records no cancellation time.
+    config:
+      meta:
+        owner: analytics-engineering
+        layer: landing
+        grain: "order_id x order_status"
+        unique_key: [order_id, order_status]
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [order_id, order_status]
+    columns:
+      - name: order_id
+        description: Order identifier. Repeats once per status the order has reached.
+        data_tests: [not_null]
+
+      - name: user_id
+        description: Customer who placed the order. Joins to stg_thelook__users.user_id.
+        data_tests: [not_null]
+
+      - name: order_status
+        description: Status this row records, lower case.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [processing, shipped, complete, returned]
+
+      - name: item_count
+        description: Number of items in the order. The same on every status row of an order.
+
+      - name: order_created_at
+        description: When the order was placed (UTC). The same on every status row of an order.
+
+      - name: status_changed_at
+        description: When the order reached this status (UTC). Order an order's history by this column, not by order_created_at.
+        data_tests:
+          - not_null
+
+      - name: _sim_date
+        description: '{{ doc("_sim_date") }}'
+
+      - name: _loaded_at
+        description: '{{ doc("_loaded_at") }}'
+
+  - name: stg_thelook__order_item_status_changes
+    description: >
+      One row per order item per status change (Processing, Shipped, Complete, Returned).
+      Cleaned from the raw change log: renamed, status lower-cased, sale_price cast to
+      NUMERIC, duplicate deliveries removed. About 2% of rows arrived 1-3 days late, so
+      _sim_date can be later than status_changed_at. The source's item_created_at is
+      unreliable for about 30% of items: order an item's history by status_rank, never by
+      timestamps, and check is_created_at_unreliable before using item_created_at.
+    config:
+      meta:
+        owner: analytics-engineering
+        layer: landing
+        grain: "order_item_id x item_status"
+        unique_key: [order_item_id, item_status]
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [order_item_id, item_status]
+    columns:
+      - name: order_item_id
+        description: Order item identifier. Repeats once per status the item has reached.
+        data_tests: [not_null]
+
+      - name: order_id
+        description: Order the item belongs to. Joins to stg_thelook__order_status_changes.order_id.
+        data_tests: [not_null]
+
+      - name: user_id
+        description: Customer who placed the order. Joins to stg_thelook__users.user_id.
+        data_tests: [not_null]
+
+      - name: product_id
+        description: Product sold. Joins to stg_thelook__products.product_id.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_thelook__products')
+                field: product_id
+
+      - name: inventory_item_id
+        description: Physical stock unit that fulfilled the item.
+
+      - name: item_status
+        description: Status this row records, lower case.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [processing, shipped, complete, returned]
+
+      - name: sale_price
+        description: Price the item sold for, in USD (NUMERIC). The same on every status row of an item.
+        data_tests: [not_null]
+
+      - name: item_created_at
+        description: >
+          When the source says the item was created (UTC). Unreliable when
+          is_created_at_unreliable is true; the order's created time is the better proxy.
+
+      - name: status_changed_at
+        description: When the item reached this status (UTC), as recorded by the source.
+        data_tests: [not_null]
+
+      - name: status_rank
+        description: >
+          Position of item_status in the lifecycle: processing 1, shipped 2, complete 3,
+          returned 4. The latest status of an item is the row with the highest status_rank.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4]
+                quote: false  # integers: without this, dbt compares against '1', '2'...
+
+      - name: is_created_at_unreliable
+        description: >
+          True when item_created_at is later than another status of the same item, which is
+          impossible in reality. A source generator quirk affecting about 30% of shipped items.
+
+      - name: _sim_date
+        description: '{{ doc("_sim_date") }}'
+
+      - name: _loaded_at
+        description: '{{ doc("_loaded_at") }}'
+
+  - name: stg_thelook__users
+    description: >
+      One row per user, as of the latest extract. Each load replaces every user, with
+      simulated moves and email changes applied, so this model shows only the current
+      state: snap_users (Phase 3) builds the history.
+    config:
+      meta:
+        owner: analytics-engineering
+        layer: landing
+        grain: "user_id"
+        unique_key: user_id
+        pii: [first_name, last_name, email, street_address]
+    columns:
+      - name: user_id
+        description: User identifier.
+        data_tests: [unique, not_null]
+
+      - name: first_name
+        description: First name.
+        config:
+          meta: {pii: true}
+
+      - name: last_name
+        description: Last name.
+        config:
+          meta: {pii: true}
+
+      - name: email
+        description: Email address. Changes over time (simulated email changes).
+        config:
+          meta: {pii: true}
+
+      - name: age
+        description: Age in years at extract time.
+
+      - name: gender
+        description: Gender as recorded by the source system.
+
+      - name: traffic_source
+        description: Marketing channel the user signed up through.
+
+      - name: street_address
+        description: Street of the current address. Changes when the user moves.
+        config:
+          meta: {pii: true}
+
+      - name: city
+        description: City of the current address. Changes when the user moves.
+
+      - name: state
+        description: State or region of the current address. Changes when the user moves.
+
+      - name: postal_code
+        description: Postal code of the current address. Changes when the user moves.
+
+      - name: country
+        description: Country of the current address. Changes when the user moves.
+
+      - name: latitude
+        description: Latitude of the original sign-up address. Not updated when the user moves (source quirk).
+
+      - name: longitude
+        description: Longitude of the original sign-up address. Not updated when the user moves (source quirk).
+
+      - name: user_created_at
+        description: When the user signed up (UTC).
+        data_tests: [not_null]
+
+      - name: _extracted_at
+        description: >
+          Midnight UTC of the simulated day this extract represents. The snapshot uses it as
+          the change time, so history follows simulated time rather than when dbt ran.
+
+      - name: _sim_date
+        description: '{{ doc("_sim_date") }}'
+
+      - name: _loaded_at
+        description: '{{ doc("_loaded_at") }}'
+
+  - name: stg_thelook__products
+    description: >
+      One row per product, as of the latest extract, with simulated price changes applied
+      and money cast to NUMERIC. Shows only the current price: snap_products (Phase 3)
+      builds the history.
+    config:
+      meta:
+        owner: analytics-engineering
+        layer: landing
+        grain: "product_id"
+        unique_key: product_id
+    columns:
+      - name: product_id
+        description: Product identifier.
+        data_tests: [unique, not_null]
+
+      - name: distribution_center_id
+        description: Distribution centre that stocks the product.
+
+      - name: product_name
+        description: Product name as shown to customers.
+
+      - name: brand
+        description: Brand name.
+
+      - name: category
+        description: Product category, such as Jeans or Swim.
+
+      - name: department
+        description: Men or Women.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [Men, Women]
+
+      - name: sku
+        description: Stock-keeping unit code.
+
+      - name: cost
+        description: Unit cost to the business, in USD (NUMERIC, 9 decimal places).
+
+      - name: retail_price
+        description: Current list price, in USD (NUMERIC). Changes over time (simulated price changes).
+        data_tests: [not_null]
+
+      - name: updated_at
+        description: >
+          When the current price took effect (UTC). 2019-01-01 for products whose price has
+          never changed, so it is never null. Drives the timestamp snapshot in Phase 3.
+        data_tests: [not_null]
+
+      - name: _sim_date
+        description: '{{ doc("_sim_date") }}'
+
+      - name: _loaded_at
+        description: '{{ doc("_loaded_at") }}'
+
+  - name: stg_thelook__events
+    description: >
+      One row per web event. 46% of events are anonymous (no user_id); every event belongs
+      to a session, so aggregate behaviour by session_id rather than user_id.
+    config:
+      meta:
+        owner: analytics-engineering
+        layer: landing
+        grain: "event_id"
+        unique_key: event_id
+        pii: [ip_address]
+    columns:
+      - name: event_id
+        description: Event identifier.
+        data_tests: [unique, not_null]
+
+      - name: session_id
+        description: Browsing session the event belongs to. Never null.
+        data_tests: [not_null]
+
+      - name: user_id
+        description: Logged-in user, or null for anonymous visitors. Joins to stg_thelook__users.user_id.
+
+      - name: event_type
+        description: What the visitor did.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [home, department, product, cart, purchase, cancel]
+
+      - name: event_sequence
+        description: Position of the event within its session, starting at 1.
+
+      - name: page_path
+        description: Page path visited.
+
+      - name: browser
+        description: Browser used, such as Chrome or Safari.
+
+      - name: traffic_source
+        description: Channel that brought the visitor, such as Email, Adwords or Organic.
+
+      - name: is_anonymous
+        description: True when the visitor was not logged in (user_id is null).
+
+      - name: ip_address
+        description: Visitor IP address.
+        config:
+          meta: {pii: true}
+
+      - name: city
+        description: City derived from the visitor's location.
+
+      - name: state
+        description: State or region derived from the visitor's location.
+
+      - name: postal_code
+        description: Postal code derived from the visitor's location.
+
+      - name: event_at
+        description: When the event happened (UTC).
+        data_tests: [not_null]
+
+      - name: _sim_date
+        description: '{{ doc("_sim_date") }}'
+
+      - name: _loaded_at
+        description: '{{ doc("_loaded_at") }}'

@@ -3,6 +3,12 @@ UTC timestamp when the row landed in `raw_thelook`. Set by the change simulator,
 the source system. Use it for incremental filters, never for business logic.
 {% enddocs %}
 
+{% docs _sim_date %}
+The simulated day this row was loaded on. History loaded by `init` is stamped with the day
+before the simulation start. For late-arriving rows, `_sim_date` is later than the date of
+the business timestamp (`updated_at`).
+{% enddocs %}
+
 {% docs scd2_valid_from %}
 UTC timestamp from which this version of the record was true (inclusive).
 For point-in-time joins use `valid_from <= event_at and event_at < valid_to`.
